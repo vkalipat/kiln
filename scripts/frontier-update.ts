@@ -25,6 +25,7 @@ const stable = (value: unknown): value is string => typeof value === "string" &&
   && value.split(".").every(part => Number.isSafeInteger(Number(part)));
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 class FrontierUpdateError extends Error {}
+class ReviewRequiredError extends FrontierUpdateError {}
 function fail(message: string): never { throw new FrontierUpdateError(message); }
 const compare = (a: string, b: string) => { const aa = a.split(".").map(Number), bb = b.split(".").map(Number); return aa[0]! - bb[0]! || aa[1]! - bb[1]! || aa[2]! - bb[2]!; };
 export interface Manifest { dependencies: Record<string, string>; patchedDependencies?: Record<string, string>; [key: string]: unknown }
@@ -109,10 +110,10 @@ export async function assertInstalledPatch(cwd: string, manifest: Manifest, vers
       if (!hunks.length) fail("Missing reviewed patch context");
       for (const hunk of hunks) {
         const inserted = hunk.split("\n").filter(line => line.startsWith("+")).map(line => line.slice(1));
-        if (!inserted.length || inserted.some(line => !installed.includes(line))) fail("Reviewed hook was not installed exactly once; manual compatibility review required");
+        if (!inserted.length || inserted.some(line => !installed.includes(line))) throw new ReviewRequiredError(`Reviewed hook was not installed exactly once in ${reviewed.name}@${version} ${path}; manual compatibility review required`);
         const lines = hunk.split("\n").filter(line => line.startsWith(" ") || line.startsWith("+"));
         const postimage = lines.map(line => line.slice(1)).join("\n");
-        if (!postimage || installed.split(postimage).length !== 2) fail("Reviewed hook context differs; manual compatibility review required");
+        if (!postimage || installed.split(postimage).length !== 2) throw new ReviewRequiredError(`Reviewed hook context differs in ${reviewed.name}@${version} ${path}; manual compatibility review required`);
       }
     }
     if (expected.size) fail("Missing reviewed patch target");
@@ -233,6 +234,7 @@ export async function main(args = process.argv.slice(2), options: { cwd?: string
   if (mode === "--apply" && process.env.GITHUB_OUTPUT) await writeFile(process.env.GITHUB_OUTPUT, `changed=${plan.changed}\n`, { flag: "a" });
 }
 if (import.meta.main) main().catch(error => {
+  if (error instanceof ReviewRequiredError) { console.log(`::warning title=Frontier update needs review::${error.message}`); return; }
   console.error(error instanceof FrontierUpdateError ? `Frontier update stopped: ${error.message}` : "Frontier update stopped: invalid local data or unavailable operation; inspect the failed gate.");
   process.exitCode = 1;
 });
